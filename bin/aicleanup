@@ -1,0 +1,403 @@
+#!/bin/bash
+# aicleanup: macOS AI / performance cleanup
+# Disables Apple Intelligence agents, stops Spotlight indexing,
+# clears Time Machine local snapshots, and excludes common dev caches.
+#
+# Usage:
+#   aicleanup               # check only: report what needs fixing
+#   aicleanup --fix         # apply all fixes
+#   aicleanup --light       # skip the background agents (Siri, suggestions,
+#                           #   Biome, Screen Time, ...); core checks only
+#   aicleanup --fix --light # apply core fixes only
+#   aicleanup --version     # print version
+
+set -euo pipefail
+
+VERSION="1.0.0"
+PROG="$(basename "$0")"
+
+FIX=false
+AGGRESSIVE=true
+for arg in "$@"; do
+    case "$arg" in
+        -f|--fix) FIX=true ;;
+        -l|--light) AGGRESSIVE=false ;;
+        -a|--aggressive) AGGRESSIVE=true ;;   # default; kept for compatibility
+        -h|--help)
+            sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+            exit 0
+            ;;
+        -v|--version)
+            echo "$PROG $VERSION"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $arg (use --fix, --light, --version, or --help)" >&2
+            exit 2
+            ;;
+    esac
+done
+
+UID_NUM="$(id -u)"
+
+AGENTS=(
+    com.apple.textunderstandingd
+    com.apple.siriactionsd
+    com.apple.mediaanalysisd
+    com.apple.intelligenceflowd
+)
+
+# Default (skipped with --light): background agents that analyze content or log activity.
+# Format: "label|what you lose"
+AGGRESSIVE_AGENTS=(
+    "com.apple.photoanalysisd|Photos people/memories"
+    "com.apple.suggestd|Siri Suggestions"
+    "com.apple.proactived|Proactive suggestions"
+    "com.apple.knowledge-agent|Knowledge store"
+    "com.apple.knowledgeconstructiond|Knowledge graph"
+    "com.apple.BiomeAgent|Activity logging"
+    "com.apple.biomesyncd|Activity sync"
+    "com.apple.duetexpertd|App predictions"
+    "com.apple.parsecd|Spotlight web results"
+    "com.apple.corespotlightd|In-app Spotlight index"
+    "com.apple.spotlightknowledged|Spotlight knowledge"
+    "com.apple.assistantd|Siri"
+    "com.apple.Siri.agent|Siri"
+    "com.apple.siriknowledged|Siri knowledge"
+    "com.apple.siriinferenced|Siri inference"
+    "com.apple.ScreenTimeAgent|Screen Time"
+    "com.apple.UsageTrackingAgent|Usage tracking"
+    "com.apple.intelligenceplatformd|Apple Intelligence"
+    "com.apple.intelligencecontextd|AI context"
+    "com.apple.intelligencetasksd|AI background tasks"
+    "com.apple.generativeexperiencesd|Writing Tools/summaries"
+    "com.apple.ModelCatalogAgent|AI model downloads"
+    "com.apple.visualintelligenced|Visual Intelligence"
+    "com.apple.callintelligenced|Call transcription"
+)
+
+EXCLUSIONS=(
+    "$HOME/Library/Caches"
+    "$HOME/Library/Developer"
+    "$HOME/.npm"
+    "$HOME/.cache"
+    "$HOME/.cargo"
+    "$HOME/.rustup"
+    "$HOME/.docker"
+    "$HOME/Library/Application Support/Code"
+    "$HOME/Library/Application Support/Code - Insiders"
+    "$HOME/Library/Developer/Xcode/DerivedData"
+)
+
+# ---------- Checks (read-only) ----------
+
+agent_is_disabled() {
+    # macOS 13+ prints "=> disabled"; older versions print "=> true"
+    launchctl print-disabled "gui/$UID_NUM" 2>/dev/null \
+        | grep -Eq "\"$1\" => (disabled|true)"
+}
+
+agents_to_disable() {
+    local a
+    for a in "${AGENTS[@]}"; do
+        agent_is_disabled "$a" || echo "$a"
+    done
+}
+
+spotlight_enabled_volumes() {
+    # mdutil -a -s prints "<volume>:" followed by "\tIndexing enabled." / "disabled."
+    # Hidden system volumes (Preboot, VM, Recovery, ...) can't be toggled, so skip
+    # everything under /System/Volumes/ except the user Data volume.
+    mdutil -a -s 2>/dev/null | awk '
+        /^[^ \t].*:$/ { vol = substr($0, 1, length($0) - 1) }
+        /Indexing enabled/ {
+            if (vol ~ /^\/System\/Volumes\// && vol != "/System/Volumes/Data") next
+            print vol
+        }
+    '
+}
+
+time_machine_configured() {
+    # "tmutil status" only reports whether a backup is in progress right now;
+    # destinationinfo tells us whether Time Machine is set up at all.
+    tmutil destinationinfo 2>/dev/null | grep -Eq '^ID[[:space:]]*:'
+}
+
+local_snapshot_count() {
+    tmutil listlocalsnapshots / 2>/dev/null | grep -c 'com.apple.TimeMachine' || true
+}
+
+paths_to_exclude() {
+    local p
+    for p in "${EXCLUSIONS[@]}"; do
+        [[ -e "$p" ]] || continue
+        tmutil isexcluded "$p" 2>/dev/null | grep -q '\[Excluded\]' || echo "$p"
+    done
+}
+
+# ---------- Gather state ----------
+
+PENDING_AGENTS=()
+while IFS= read -r line; do [[ -n "$line" ]] && PENDING_AGENTS+=("$line"); done < <(agents_to_disable)
+
+SPOTLIGHT_VOLS=()
+while IFS= read -r line; do [[ -n "$line" ]] && SPOTLIGHT_VOLS+=("$line"); done < <(spotlight_enabled_volumes)
+
+PENDING_AGGRESSIVE=()   # "label|tag" entries not yet disabled
+if [[ $AGGRESSIVE == true ]]; then
+    for entry in "${AGGRESSIVE_AGENTS[@]}"; do
+        agent_is_disabled "${entry%%|*}" || PENDING_AGGRESSIVE+=("$entry")
+    done
+fi
+
+TM_ON=false
+SNAPSHOTS=0
+PENDING_PATHS=()
+if time_machine_configured; then
+    TM_ON=true
+    SNAPSHOTS="$(local_snapshot_count)"
+    while IFS= read -r line; do [[ -n "$line" ]] && PENDING_PATHS+=("$line"); done < <(paths_to_exclude)
+fi
+
+# ---------- UI ----------
+
+if [[ -t 1 && -z "${NO_COLOR:-}" && "${TERM:-}" != dumb ]]; then
+    R=$'\e[0m'  B=$'\e[1m'  D=$'\e[2m'
+    RED=$'\e[38;5;203m'  GRN=$'\e[38;5;114m'  YLW=$'\e[38;5;221m'
+    CYN=$'\e[38;5;117m'  GRY=$'\e[38;5;245m'  FRM=$'\e[38;5;239m'
+    G1=$'\e[38;5;81m'    G2=$'\e[38;5;111m'   G3=$'\e[38;5;141m'
+else
+    R='' B='' D='' RED='' GRN='' YLW='' CYN='' GRY='' FRM='' G1='' G2='' G3=''
+fi
+
+COLS="$(tput cols 2>/dev/null || echo 80)"
+W=$(( COLS - 6 )); (( W > 68 )) && W=68; (( W < 48 )) && W=48
+
+ICON_OK="${GRN}✓${R}"
+ICON_TODO="${YLW}●${R}"
+ICON_FAIL="${RED}✗${R}"
+ICON_STEP="${CYN}›${R}"
+
+rep() { local s; printf -v s '%*s' "$2" ''; printf '%s' "${s// /$1}"; }
+tilde() { printf '%s' "${1/#$HOME/~}"; }
+
+# box_top <title> [right-label-plain] [right-label-colored]
+box_top() {
+    local t="$1" rp="${2:-}" rc="${3:-}" n
+    if [[ -n "$rp" ]]; then
+        n=$(( W - 6 - ${#t} - ${#rp} ))
+        printf '  %s╭─ %s%s%s%s %s %s%s ─╮%s\n' "$FRM" "$R" "$B" "$t" "$R$FRM" "$(rep ─ "$n")" "$rc" "$FRM" "$R"
+    else
+        n=$(( W - 3 - ${#t} ))
+        printf '  %s╭─ %s%s%s%s %s╮%s\n' "$FRM" "$R" "$B" "$t" "$R$FRM" "$(rep ─ "$n")" "$R"
+    fi
+}
+box_bottom() { printf '  %s╰%s╯%s\n' "$FRM" "$(rep ─ "$W")" "$R"; }
+box_blank()  { printf '  %s│%*s│%s\n' "$FRM" "$W" '' "$R"; }
+
+# row <icon> <text> [tag] [text-colored]
+row() {
+    local ic="$1" t="$2" tag="${3:-}" tc="${4:-}" max pad
+    max=$(( W - 8 - ${#tag} ))
+    if (( ${#t} > max )); then t="...${t: -$(( max - 3 ))}"; tc=""; fi
+    [[ -n "$tc" ]] || tc="$t"
+    pad=$(( W - 7 - ${#t} - ${#tag} ))
+    printf '  %s│%s  %s  %s%*s%s%s%s  │%s\n' "$FRM" "$R" "$ic" "$tc" "$pad" '' "$GRY" "$tag" "$R$FRM" "$R"
+}
+
+# section <n> <title> <todo-count>
+section() {
+    if (( $3 > 0 )); then
+        box_top "$1  $2" "$3 TODO" "${YLW}${B}$3 TODO${R}"
+    else
+        box_top "$1  $2" "OK" "${GRN}${B}OK${R}"
+    fi
+}
+
+agent_label() { printf '%s%s%s%s' "$GRY" "${1%.*}." "$R" "${1##*.}"; }
+
+banner() {
+    local mode="$1"
+    echo
+    printf '    %s┏┳┓┏━┓┏━╸┏━┓┏━┓   ┏━┓╻   ┏━╸╻  ┏━╸┏━┓┏┓╻╻ ╻┏━┓%s\n' "$G1" "$R"
+    printf '    %s┃┃┃┣━┫┃  ┃ ┃┗━┓   ┣━┫┃   ┃  ┃  ┣╸ ┣━┫┃┗┫┃ ┃┣━┛%s\n' "$G2" "$R"
+    printf '    %s╹ ╹╹ ╹┗━╸┗━┛┗━┛   ╹ ╹╹   ┗━╸┗━╸┗━╸╹ ╹╹ ╹┗━┛╹  %s\n' "$G3" "$R"
+    echo
+    printf '    %sApple Intelligence · Spotlight · Time Machine · Dev caches%s\n' "$GRY" "$R"
+    printf '    %s%s MODE%s  %s·  macOS %s  ·  %s%s\n' "$B$CYN" "$mode" "$R" "$GRY" \
+        "$(sw_vers -productVersion 2>/dev/null || echo '?')" "$(scutil --get ComputerName 2>/dev/null || hostname -s)" "$R"
+    echo
+}
+
+MODE="CHECK"; [[ $FIX == true ]] && MODE="FIX"
+[[ $AGGRESSIVE != true ]] && MODE="$MODE + LIGHT"
+banner "$MODE"
+
+NEEDED=0
+
+section 01 "Apple Intelligence agents" "${#PENDING_AGENTS[@]}"
+if (( ${#PENDING_AGENTS[@]} )); then
+    for a in "${PENDING_AGENTS[@]}"; do row "$ICON_TODO" "$a" "enabled" "$(agent_label "$a")"; done
+    NEEDED=$((NEEDED + 1))
+else
+    row "$ICON_OK" "All agents disabled"
+fi
+box_bottom
+
+section 02 "Spotlight indexing" "${#SPOTLIGHT_VOLS[@]}"
+if (( ${#SPOTLIGHT_VOLS[@]} )); then
+    for v in "${SPOTLIGHT_VOLS[@]}"; do row "$ICON_TODO" "$v" "indexing on"; done
+    NEEDED=$((NEEDED + 1))
+else
+    row "$ICON_OK" "Indexing disabled on all volumes"
+fi
+box_bottom
+
+TOTAL=2
+if [[ $TM_ON != true ]]; then
+    box_top "03  Time Machine" "SKIPPED" "${GRY}${B}SKIPPED${R}"
+    row "${GRY}–${R}" "Time Machine not configured; checks 03-04 skipped" "" \
+        "${GRY}Time Machine not configured; checks 03-04 skipped${R}"
+    box_bottom
+else
+TOTAL=4
+section 03 "Time Machine local snapshots" "$(( SNAPSHOTS > 0 ? 1 : 0 ))"
+if (( SNAPSHOTS > 0 )); then
+    row "$ICON_TODO" "$SNAPSHOTS local snapshot(s) on /" "present"
+    NEEDED=$((NEEDED + 1))
+else
+    row "$ICON_OK" "No local snapshots"
+fi
+box_bottom
+
+section 04 "Dev caches excluded from Time Machine" "${#PENDING_PATHS[@]}"
+if (( ${#PENDING_PATHS[@]} )); then
+    for p in "${PENDING_PATHS[@]}"; do row "$ICON_TODO" "$(tilde "$p")" "not excluded"; done
+    NEEDED=$((NEEDED + 1))
+else
+    row "$ICON_OK" "All existing cache paths excluded"
+fi
+box_bottom
+fi
+
+if [[ $AGGRESSIVE == true ]]; then
+    TOTAL=$((TOTAL + 1))
+    section 05 "Background intelligence agents" "${#PENDING_AGGRESSIVE[@]}"
+    if (( ${#PENDING_AGGRESSIVE[@]} )); then
+        for entry in "${PENDING_AGGRESSIVE[@]}"; do
+            a="${entry%%|*}"
+            row "$ICON_TODO" "$a" "${entry#*|}" "$(agent_label "$a")"
+        done
+        NEEDED=$((NEEDED + 1))
+    else
+        row "$ICON_OK" "All ${#AGGRESSIVE_AGENTS[@]} background agents disabled"
+    fi
+    box_bottom
+fi
+echo
+
+# Summary
+PASSED=$(( TOTAL - NEEDED ))
+BAR_W=28
+FILLED=$(( PASSED * BAR_W / TOTAL ))
+BAR="${GRN}$(rep █ "$FILLED")${FRM}$(rep ░ $(( BAR_W - FILLED )))${R}"
+printf '    %s  %s%d/%d checks passing%s\n' "$BAR" "$B" "$PASSED" "$TOTAL" "$R"
+if [[ $AGGRESSIVE != true ]]; then
+    printf '    %sLight mode: %d background agents not checked%s\n' "$GRY" "${#AGGRESSIVE_AGENTS[@]}" "$R"
+fi
+echo
+
+if (( NEEDED == 0 )); then
+    box_top "All clear" "OK" "${GRN}${B}OK${R}"
+    row "$ICON_OK" "Nothing to do: your Mac is already optimized."
+    box_bottom
+    echo
+    exit 0
+fi
+
+if [[ $FIX != true ]]; then
+    box_top "Summary" "$NEEDED TODO" "${YLW}${B}$NEEDED TODO${R}"
+    row "$ICON_TODO" "$NEEDED of $TOTAL tasks need attention"
+    box_blank
+    FIX_CMD="$PROG --fix"; [[ $AGGRESSIVE != true ]] && FIX_CMD="$FIX_CMD --light"
+    row " " "Apply fixes:  $FIX_CMD" "" "Apply fixes:  ${CYN}${B}$FIX_CMD${R}"
+    box_bottom
+    echo
+    exit 1
+fi
+
+# ---------- Apply fixes ----------
+
+# Prompt for sudo once up front if any privileged task is pending
+if (( ${#SPOTLIGHT_VOLS[@]} || SNAPSHOTS > 0 || ${#PENDING_PATHS[@]} )); then
+    printf '    %s🔒 Administrator access required%s\n' "$GRY" "$R"
+    sudo -v
+    echo
+fi
+
+box_top "Applying fixes"
+
+if (( ${#PENDING_AGENTS[@]} )); then
+    row "$ICON_STEP" "Disabling Apple Intelligence agents" "" "${B}Disabling Apple Intelligence agents${R}"
+    for a in "${PENDING_AGENTS[@]}"; do
+        launchctl disable "gui/$UID_NUM/$a" 2>/dev/null || true
+        if agent_is_disabled "$a"; then
+            row "$ICON_OK" "$a" "disabled" "$(agent_label "$a")"
+        else
+            row "$ICON_FAIL" "$a" "failed" "$(agent_label "$a")"
+        fi
+    done
+    box_blank
+fi
+
+if (( ${#PENDING_AGGRESSIVE[@]} )); then
+    row "$ICON_STEP" "Disabling background intelligence agents" "" "${B}Disabling background intelligence agents${R}"
+    for entry in "${PENDING_AGGRESSIVE[@]}"; do
+        a="${entry%%|*}"
+        launchctl disable "gui/$UID_NUM/$a" 2>/dev/null || true
+        if agent_is_disabled "$a"; then
+            row "$ICON_OK" "$a" "disabled" "$(agent_label "$a")"
+        else
+            row "$ICON_FAIL" "$a" "failed" "$(agent_label "$a")"
+        fi
+    done
+    box_blank
+fi
+
+if (( ${#SPOTLIGHT_VOLS[@]} )); then
+    row "$ICON_STEP" "Stopping Spotlight indexing" "" "${B}Stopping Spotlight indexing${R}"
+    sudo mdutil -a -i off >/dev/null
+    sudo mdutil -a -d >/dev/null
+    row "$ICON_OK" "Spotlight indexing disabled" "done"
+    box_blank
+fi
+
+if (( SNAPSHOTS > 0 )); then
+    row "$ICON_STEP" "Clearing Time Machine local snapshots" "" "${B}Clearing Time Machine local snapshots${R}"
+    sudo tmutil deletelocalsnapshots / >/dev/null
+    row "$ICON_OK" "Deleted $SNAPSHOTS snapshot(s)" "done"
+    box_blank
+fi
+
+if (( ${#PENDING_PATHS[@]} )); then
+    row "$ICON_STEP" "Excluding dev caches from Time Machine" "" "${B}Excluding dev caches from Time Machine${R}"
+    for p in "${PENDING_PATHS[@]}"; do
+        if sudo tmutil addexclusion -p "$p" 2>/dev/null; then
+            row "$ICON_OK" "$(tilde "$p")" "excluded"
+        else
+            row "$ICON_FAIL" "$(tilde "$p")" "failed"
+        fi
+    done
+    box_blank
+fi
+
+row "$ICON_OK" "Complete. Reboot recommended for full effect." "" "${GRN}${B}Complete.${R} Reboot recommended for full effect."
+box_bottom
+echo
+
+box_top "To reverse"
+row "$ICON_STEP" 'launchctl enable gui/$(id -u)/<agent>' "per agent" "${GRY}launchctl enable gui/\$(id -u)/<agent>${R}"
+row "$ICON_STEP" "sudo mdutil -a -i on" "" "${GRY}sudo mdutil -a -i on${R}"
+row "$ICON_STEP" "sudo tmutil removeexclusion -p <path>" "per path" "${GRY}sudo tmutil removeexclusion -p <path>${R}"
+box_bottom
+echo

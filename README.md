@@ -11,6 +11,7 @@ brew tap joeblau/hb
 | `agent-mcp` | MCP server that wraps any agent CLI (codex, claude, gemini, grok, kimi) | [agent-mcp](agent-mcp/README.md) |
 | `appicon` | App icon generator | [joeblau/appicon](https://github.com/joeblau/appicon) |
 | `simrecord` | iPhone Simulator recorder | [joeblau/simrecord](https://github.com/joeblau/simrecord) |
+| `aicleanup` | Disable Apple Intelligence agents, Spotlight indexing and Time Machine bloat on macOS | `aicleanup --help` |
 
 ## Runner tooling
 
