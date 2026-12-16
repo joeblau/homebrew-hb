@@ -1,6 +1,6 @@
 cask "shortreel" do
-  version "1.0.0"
-  sha256 "14fb842f3674ea21ba78ebd37d87c01c8a70ce56d1238d4d3494f463a36bd94d"
+  version "1.0.1"
+  sha256 "8536262e69913c7fa5ccdadb282d07acd290242e3a67d3a218cd06f26dabc88e"
 
   url "https://github.com/joeblau/shortreel/releases/download/v#{version}/ShortReel-#{version}.zip"
   name "ShortReel"
