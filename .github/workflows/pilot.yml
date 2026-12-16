@@ -1,0 +1,74 @@
+name: Update Pilot cask
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 */3 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-pilot
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      update: ${{ steps.version.outputs.update }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          release=$(gh api repos/openblau/made/releases/latest)
+          tag=$(jq -r '.tag_name // empty' <<< "$release")
+          [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          if ! jq -e '(.assets | any(.name == "Pilot.dmg")) and (.assets | any(.name == "Pilot.dmg.sha256"))' <<< "$release" >/dev/null; then
+            exit 0
+          fi
+          version="${tag#v}"
+          if [[ ! -f Casks/pilot.rb ]] || ! grep -Fxq "  version \"$version\"" Casks/pilot.rb; then
+            echo update=true >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if jq -e '(.assets | any(.name == "Drone.zip")) and (.assets | any(.name == "Drone.zip.sha256"))' <<< "$release" >/dev/null; then
+            if [[ ! -f Formula/drone.rb ]] || ! grep -Fxq "  version \"$version\"" Formula/drone.rb; then
+              echo update=true >> "$GITHUB_OUTPUT"
+            fi
+          fi
+  update:
+    needs: check
+    if: needs.check.outputs.update == 'true'
+    runs-on: macos-26
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Check release signatures and refresh Pilot/Drone recipes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bin/update-pilot
+          paths=()
+          [[ -f Casks/pilot.rb ]] && paths+=(Casks/pilot.rb)
+          [[ -f Formula/drone.rb ]] && paths+=(Formula/drone.rb)
+          [[ "${#paths[@]}" -gt 0 ]] || exit 0
+          git add "${paths[@]}"
+          if git diff --cached --quiet; then exit 0; fi
+          version=$(awk -F'"' '/^  version / {print $2; exit}' Casks/pilot.rb)
+          if git diff --cached --name-only | grep -Fxq 'Formula/drone.rb'; then
+            message="Update Pilot and Drone to v$version"
+          else
+            message="Update Pilot to v$version"
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "$message"
+          git push origin HEAD:main

@@ -1,0 +1,207 @@
+#!/bin/bash
+# The tap verifies the public release separately from the publisher.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+repo=openblau/made
+cask=Casks/pilot.rb
+formula=Formula/drone.rb
+
+dotted_gt() {
+  local -a left right
+  local index count l r
+  IFS=. read -r -a left <<< "$1"
+  IFS=. read -r -a right <<< "$2"
+  count=$(( ${#left[@]} > ${#right[@]} ? ${#left[@]} : ${#right[@]} ))
+  for (( index = 0; index < count; index++ )); do
+    l=$(( 10#${left[index]:-0} ))
+    r=$(( 10#${right[index]:-0} ))
+    (( l > r )) && return 0
+    (( l < r )) && return 1
+  done
+  return 1
+}
+
+release_json=$(gh api "repos/$repo/releases/latest")
+tag=$(jq -r '.tag_name // empty' <<< "$release_json")
+[[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || {
+  echo "Latest release tag is not semantic: ${tag:-none}" >&2
+  exit 1
+}
+version=${tag#v}
+
+has_asset() {
+  jq -e --arg name "$1" '.assets | any(.name == $name)' <<< "$release_json" >/dev/null
+}
+
+if ! has_asset "Pilot.dmg" || ! has_asset "Pilot.dmg.sha256"; then
+  echo "Latest release $tag does not include Pilot.dmg yet; nothing to update."
+  exit 0
+fi
+
+has_drone=0
+if has_asset "Drone.zip" && has_asset "Drone.zip.sha256"; then
+  has_drone=1
+fi
+
+need_pilot=1
+if [[ -f "$cask" ]]; then
+  old_pilot=$(awk -F'"' '/^  version "/ {print $2; exit}' "$cask")
+  if [[ "$old_pilot" == "$version" ]]; then
+    need_pilot=0
+  elif ! dotted_gt "$version" "$old_pilot"; then
+    echo "Refusing to downgrade Pilot from $old_pilot to $version" >&2
+    exit 1
+  fi
+fi
+
+need_drone=0
+if [[ "$has_drone" -eq 1 ]]; then
+  need_drone=1
+  if [[ -f "$formula" ]]; then
+    old_drone=$(awk -F'"' '/^  version "/ {print $2; exit}' "$formula")
+    if [[ "$old_drone" == "$version" ]]; then
+      need_drone=0
+    elif ! dotted_gt "$version" "$old_drone"; then
+      echo "Refusing to downgrade Drone from $old_drone to $version" >&2
+      exit 1
+    fi
+  fi
+fi
+
+if [[ "$need_pilot" -eq 0 && "$need_drone" -eq 0 ]]; then
+  exit 0
+fi
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/pilot-cask.XXXXXX")
+mnt="$tmp/mnt"
+mounted=0
+cleanup() {
+  if [[ "$mounted" -eq 1 ]]; then
+    hdiutil detach -quiet "$mnt" || hdiutil detach -force -quiet "$mnt" || true
+  fi
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+team_req='anchor apple generic and certificate leaf[subject.OU] = "K78G42H4U2" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+pilot_req='anchor apple generic and identifier "app.blau.pilot" and certificate leaf[subject.OU] = "K78G42H4U2" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+
+if [[ "$need_pilot" -eq 1 ]]; then
+  gh release download "$tag" --repo "$repo" --pattern Pilot.dmg --pattern Pilot.dmg.sha256 --dir "$tmp"
+  sum=$(cd "$tmp" && shasum -a 256 Pilot.dmg)
+  [[ "$sum" == "$(cat "$tmp/Pilot.dmg.sha256")" ]] || { echo "Pilot.dmg checksum mismatch" >&2; exit 1; }
+  pilot_sha=${sum%% *}
+
+  codesign --verify --strict -R="$team_req" "$tmp/Pilot.dmg"
+  xcrun stapler validate "$tmp/Pilot.dmg"
+  spctl --assess --type open --context context:primary-signature "$tmp/Pilot.dmg"
+
+  mkdir -p "$mnt"
+  hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$tmp/Pilot.dmg" >/dev/null
+  mounted=1
+  app="$mnt/Pilot.app"
+  [[ -d "$app" ]] || { echo "Pilot.app missing from Pilot.dmg" >&2; exit 1; }
+
+  codesign --verify --strict -R="$pilot_req" "$app"
+  codesign --verify --strict -R="$team_req" "$app/Contents/Frameworks/Sparkle.framework"
+  xcrun stapler validate "$app"
+  spctl --assess --type execute "$app"
+  [[ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" == "$version" ]]
+  [[ "$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")" == "26.0" ]]
+  [[ "$(plutil -extract SUFeedURL raw "$app/Contents/Info.plist")" == "https://github.com/openblau/made/releases/latest/download/appcast.xml" ]]
+  [[ "$(plutil -extract SUPublicEDKey raw "$app/Contents/Info.plist")" == "BIQoEzT2ALEKrU/qHI6ZCBZXrHMmq+GQxRgy9dCpEBg=" ]]
+  [[ "$(plutil -extract SUEnableInstallerLauncherService raw "$app/Contents/Info.plist")" == "true" ]]
+  lipo "$app/Contents/MacOS/Pilot" -verify_arch arm64
+  lipo "$app/Contents/MacOS/Pilot" -verify_arch x86_64
+
+  hdiutil detach -quiet "$mnt"
+  mounted=0
+
+  mkdir -p Casks
+  cat > "$cask" <<EOF
+cask "pilot" do
+  version "$version"
+  sha256 "$pilot_sha"
+
+  url "https://github.com/openblau/made/releases/download/v#{version}/Pilot.dmg"
+  name "Pilot"
+  desc "Native workspace for coding agents, terminals, and previews"
+  homepage "https://blau.app/made"
+
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
+  auto_updates true
+  depends_on macos: :tahoe
+
+  app "Pilot.app"
+
+  zap trash: [
+    "~/Library/Application Support/Pilot",
+    "~/Library/Caches/app.blau.pilot",
+    "~/Library/Group Containers/K78G42H4U2.app.blau.pilot",
+    "~/Library/HTTPStorages/app.blau.pilot",
+    "~/Library/Preferences/app.blau.pilot.plist",
+    "~/Library/Saved Application State/app.blau.pilot.savedState",
+  ]
+end
+EOF
+  ruby -c "$cask"
+fi
+
+if [[ "$need_drone" -eq 1 ]]; then
+  gh release download "$tag" --repo "$repo" --pattern Drone.zip --pattern Drone.zip.sha256 --dir "$tmp"
+  sum=$(cd "$tmp" && shasum -a 256 Drone.zip)
+  [[ "$sum" == "$(cat "$tmp/Drone.zip.sha256")" ]] || { echo "Drone.zip checksum mismatch" >&2; exit 1; }
+  drone_sha=${sum%% *}
+
+  ditto -x -k "$tmp/Drone.zip" "$tmp/drone"
+  for tool in drone droned; do
+    codesign --verify --strict -R="$team_req" "$tmp/drone/$tool"
+    lipo "$tmp/drone/$tool" -verify_arch arm64
+    lipo "$tmp/drone/$tool" -verify_arch x86_64
+  done
+  if [[ -d "$tmp/drone/Drone.app" ]]; then
+    codesign --verify --deep --strict -R="$team_req" "$tmp/drone/Drone.app"
+    xcrun stapler validate "$tmp/drone/Drone.app"
+    spctl --assess --type execute "$tmp/drone/Drone.app"
+  fi
+
+  mkdir -p Formula
+  cat > "$formula" <<EOF
+class Drone < Formula
+  desc "Per-user Mac worker for Pilot"
+  homepage "https://blau.app/made"
+  url "https://github.com/openblau/made/releases/download/v$version/Drone.zip"
+  version "$version"
+  sha256 "$drone_sha"
+
+  depends_on macos: :tahoe
+  depends_on "tmux"
+
+  def install
+    bin.install "drone", "droned"
+  end
+
+  def caveats
+    <<~EOS
+      Bootstrap and pair this Mac in one step:
+        drone setup
+
+      Or configure non-interactively:
+        drone setup --workspace ~/Developer --permissions all --no-pair
+
+      After upgrading with Homebrew, re-run \`drone setup --no-pair\` (or \`drone setup\`) to refresh the service.
+      To remove the service, run \`drone uninstall\` before \`brew uninstall drone\`.
+    EOS
+  end
+
+  test do
+    assert_match "drone", shell_output("#{bin}/drone --version").downcase
+  end
+end
+EOF
+  ruby -c "$formula"
+fi

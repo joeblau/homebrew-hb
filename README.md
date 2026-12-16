@@ -6,6 +6,12 @@ brew tap joeblau/hb
 
 ## Apps
 
+Install [Pilot](https://blau.app/made) ([openblau/made](https://github.com/openblau/made)), a native macOS workspace for coding agents, terminals, editors, and previews (macOS 26 or later, Apple silicon and Intel; auto-updates via Sparkle):
+
+```sh
+brew install --cask joeblau/hb/pilot
+```
+
 Install [ShortReel](https://github.com/joeblau/shortreel) to view and control multiple iPhones and Android devices from an Apple silicon Mac running macOS 15 or later.
 
 ```sh
@@ -24,6 +30,7 @@ For Android devices, also install `brew install --cask android-platform-tools` i
 | `appicon` | App icon generator | [joeblau/appicon](https://github.com/joeblau/appicon) |
 | `simrecord` | iPhone Simulator recorder | [joeblau/simrecord](https://github.com/joeblau/simrecord) |
 | `aicleanup` | Disable Apple Intelligence agents, Spotlight indexing and Time Machine bloat on macOS | `aicleanup --help` |
+| `drone` | Per-user Mac worker for Pilot (`openblau/made`) | [drone rollout](https://github.com/openblau/made/blob/main/docs/drone-rollout.md) |
 
 ## Runner tooling
 
