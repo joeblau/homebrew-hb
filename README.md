@@ -4,6 +4,18 @@
 brew tap joeblau/hb
 ```
 
+## Apps
+
+Install [ShortReel](https://github.com/joeblau/shortreel) to view and control multiple iPhones and Android devices from an Apple silicon Mac running macOS 15 or later.
+
+```sh
+brew install --cask joeblau/hb/shortreel
+```
+
+For Android devices, also install `brew install --cask android-platform-tools` if you do not already have the Android SDK.
+
+## Command-line tools
+
 | Formula | What it does | Docs |
 | --- | --- | --- |
 | `sr` | Local AI image super-resolution with Real-ESRGAN | [super-resolution](docs/super-resolution.md) |

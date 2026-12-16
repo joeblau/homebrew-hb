@@ -1,0 +1,55 @@
+#!/bin/bash
+# The tap verifies the public release separately from the publisher.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+repo=joeblau/shortreel
+cask=Casks/shortreel.rb
+version=$(gh api "repos/$repo/releases/latest" --jq .tag_name)
+[[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+version=${version#v}
+if [[ -f "$cask" ]]; then
+  old=$(awk -F'"' '/^  version "/ {print $2; exit}' "$cask")
+  [[ "$old" != "$version" ]] || exit 0
+  [[ "$(printf '%s\n' "$old" "$version" | sort -V | tail -1)" == "$version" ]] || exit 1
+fi
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/shortreel-cask.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+zip="ShortReel-$version.zip"
+gh release download "v$version" --repo "$repo" --pattern "$zip" --pattern "$zip.sha256" --dir "$tmp"
+sum=$(cd "$tmp" && shasum -a 256 "$zip")
+[[ "$sum" == "$(cat "$tmp/$zip.sha256")" ]] || { echo "Checksum mismatch" >&2; exit 1; }
+sha=${sum%% *}
+ditto -x -k "$tmp/$zip" "$tmp/unpacked"
+app="$tmp/unpacked/ShortReel.app"
+codesign --verify --deep --strict \
+  -R='anchor apple generic and identifier "com.joeblau.shortreel" and certificate leaf[subject.OU] = "K78G42H4U2" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$app"
+xcrun stapler validate "$app"
+spctl --assess --type execute "$app"
+[[ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" == "$version" ]]
+[[ "$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")" == 15.0 ]]
+lipo "$app/Contents/MacOS/ShortReel" -verify_arch arm64
+mkdir -p Casks
+cat > "$cask" <<EOF
+cask "shortreel" do
+  version "$version"
+  sha256 "$sha"
+
+  url "https://github.com/joeblau/shortreel/releases/download/v#{version}/ShortReel-#{version}.zip"
+  name "ShortReel"
+  desc "View and control iPhones and Android devices over USB and Bluetooth"
+  homepage "https://github.com/joeblau/shortreel"
+
+  depends_on arch: :arm64
+  depends_on macos: :sequoia
+
+  app "ShortReel.app"
+
+  caveats <<~EOS
+    For Android support, install Android Platform Tools and enable USB debugging.
+      brew install --cask android-platform-tools
+    For iPhone setup, click the info button in ShortReel.
+  EOS
+end
+EOF
+ruby -c "$cask"
