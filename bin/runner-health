@@ -721,6 +721,10 @@ check_one() {
     fi
     if runner_has_job "${name}"; then
       step "${name}: no console session, but a job is running; the listener is stopped once it finishes."
+      # Stale logs or an offline API response must not restart an active worker.
+      emit_log "${name}" check "${svc_state}" -1 "n/a" true none ok
+      record_status "${name}" "BUSY (no console session; restart deferred)"
+      return 0
     else
       step "${name}: no console session; ${ACT}restart the listener behind its gate."
       result="$(apply_remediation "${label}" "${plist}" kickstart)"

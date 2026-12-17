@@ -451,6 +451,20 @@ alert() { trace "alert $1"; }
                 self.assertIn("a job is running", result.stderr)
                 self.assertIn('event="check"', result.stdout)
 
+    def test_stale_logs_do_not_restart_a_busy_runner_after_logout(self):
+        (self.root / "ps").write_text(f"{self.root}/runner-1/bin/Runner.Worker\n")
+        old = time.time() - 3600
+        os.utime(self.root / "runner-1/_diag/Runner_1.log", (old, old))
+        result = self.shell()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('busy=true action="none"', result.stdout)
+        self.assertNotIn(self.KICKSTART, self.events())
+
+        (self.root / "ps").unlink()
+        result = self.shell()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(self.KICKSTART, self.events())
+
     def test_job_on_another_runner_does_not_keep_this_listener_up(self):
         (self.root / "ps").write_text(f"{self.root}/runner-10/bin/Runner.Worker\n")
         result = self.shell()
