@@ -4,8 +4,8 @@
 class RunnerSetup < Formula
   desc "Provision and tear down GitHub Actions self-hosted runners on macOS"
   homepage "https://github.com/joeblau/homebrew-hb"
-  url "https://github.com/joeblau/homebrew-hb/archive/refs/tags/v1.19.0.tar.gz"
-  sha256 "e79dbed34e40838245cc87d7fd8e3e52c5ef94687e6059734b4b908732fd2d26"
+  url "https://github.com/joeblau/homebrew-hb/archive/refs/tags/v1.20.0.tar.gz"
+  sha256 "4ada0d93baf36fef9a01864588f8937dd45ee521aa840c5a334c33f96d639247"
   license "MIT"
 
   depends_on "docker"
