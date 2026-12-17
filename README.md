@@ -54,6 +54,7 @@ package, reruns bootstrap, and checks local runner health.
 - `runner-tailscale-guard` — reboots before the tailscaled kernel panic ([docs](docs/boot-startup.md))
 - `runner-cache` — local S3 cache and Actions cache gateway ([docs](docs/cache-backend.md))
 - `runner-bazel-cache` — Bazel remote cache ([docs](docs/bazel-cache.md))
+- `runner-build-cache` — Gradle + ccache HTTP build cache with LAN/Tailscale client mode ([docs](docs/build-cache.md))
 - `runner-sccache` — compiler caches ([docs](docs/compiler-cache.md))
 - `runner-ramscratch` — RAM-backed build scratch ([docs](docs/ram-scratch.md))
 - `runner-bench` — CI benchmark harness ([docs](docs/runner-performance.md))

@@ -31,6 +31,7 @@ class RunnerSetup < Formula
       runner-netisolate
       runner-docker-builder
       runner-bazel-cache
+      runner-build-cache
       runner-sccache
       runner-git-mirror
       runner-tailscale-guard
@@ -136,6 +137,7 @@ class RunnerSetup < Formula
       runner-netisolate
       runner-docker-builder
       runner-bazel-cache
+      runner-build-cache
       runner-sccache
       runner-git-mirror
       runner-tailscale-guard
