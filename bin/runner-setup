@@ -54,6 +54,10 @@ COLIMA_DOCKER_CONFIG=""
 SELF_UPGRADE=1       # upgrade the Homebrew tools and re-run as the new release
 HEALTH_WATCHDOG=1    # --skip-health: do not install the runner-health LaunchDaemon
 HEALTH_INTERVAL=300  # seconds between watchdog passes
+GUI_GATE=1           # --skip-gui: this host runs no GUI jobs; no console session needed
+GUI_GATE_BIN=""      # resolved absolute path of the runner-gui-gate wrapper
+LOGINWINDOW_PLIST="${RUNNER_SETUP_LOGINWINDOW:-/Library/Preferences/com.apple.loginwindow}"
+KCPASSWORD="${RUNNER_SETUP_KCPASSWORD:-/etc/kcpassword}"   # written by macOS for automatic login
 declare -a ORIGINAL_ARGS=()
 EPHEMERAL=0           # 1 => LaunchDaemon runs runner-ephemeral, not runsvc.sh
 EPHEMERAL_BIN=""      # resolved absolute path of the runner-ephemeral supervisor
@@ -152,6 +156,17 @@ OPTIONS:
                         hang without it), restarts an idle host so automatic
                         login recreates it. An existing operator-written plist
                         is kept unchanged.
+  --skip-gui            This host runs no GUI jobs. By default setup refuses to
+                        continue unless automatic login is on for the runner
+                        user and that user has a console session, and starts
+                        each runner through runner-gui-gate, which keeps the
+                        runner offline while the session is missing (jobs that
+                        open WebKit, Chromium or a simulator fail without it).
+                        With --skip-gui none of that applies, existing runners
+                        lose the gate, and the watchdog does not restart the
+                        host for a missing session. RUNNER_SETUP_SKIP_GUI=1 in
+                        the environment does the same (for runner-autoscale,
+                        which runs setup with its own arguments).
   --ephemeral          Make each runner ephemeral: instead of pointing the
                         LaunchDaemon at bin/runsvc.sh directly, point it at the
                         runner-ephemeral supervisor, which re-registers the
@@ -276,6 +291,7 @@ parse_args() {
       --colima) COLIMA=1; shift ;;
       --skip-self-upgrade) SELF_UPGRADE=0; shift ;;
       --skip-health) HEALTH_WATCHDOG=0; shift ;;
+      --skip-gui) GUI_GATE=0; shift ;;
       --skip-power-config|--skip-remote-login|--skip-tailscale)
         warn "$1 now belongs to runner-bootstrap; runner-setup ignores it."
         shift ;;
@@ -312,6 +328,10 @@ parse_args() {
         exit 2 ;;
     esac
   done
+
+  # Callers that build setup's arguments themselves (runner-autoscale) pass
+  # the --skip-gui choice through the environment.
+  [[ "${RUNNER_SETUP_SKIP_GUI:-0}" != 1 ]] || GUI_GATE=0
 
   # Token may come from the environment if not given on the CLI.
   if [[ -z "${TOKEN}" && -n "${RUNNER_TOKEN:-}" ]]; then
@@ -536,6 +556,50 @@ refuse_active_jobs() {
     err "Active runner job detected. Pause dispatch and let jobs finish before $1."
     return 1
   fi
+}
+
+# GUI jobs (WebKit, Chromium, simulators) need the runner user's console
+# session, the launchd gui/<uid> domain. Only a login creates it, and only
+# automatic login creates it again after a restart. A host without both would
+# join the pool and fail every GUI job, so setup stops here instead. The
+# checks read world-readable state and change nothing.
+gui_session_present() {
+  launchctl print "gui/${REAL_UID}" >/dev/null 2>&1
+}
+
+auto_login_ready() {
+  [[ "$(defaults read "${LOGINWINDOW_PLIST}" autoLoginUser 2>/dev/null || true)" == "${REAL_USER}" \
+    && -f "${KCPASSWORD}" ]]
+}
+
+prepare_gui_gate() {
+  if [[ "${GUI_GATE}" -eq 0 ]]; then
+    step "Console session not required (--skip-gui); GUI jobs cannot run on this host"
+    return 0
+  fi
+  local self_dir
+  self_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+  GUI_GATE_BIN="${self_dir}/runner-gui-gate"
+  [[ -x "${GUI_GATE_BIN}" ]] || GUI_GATE_BIN="$(command -v runner-gui-gate)" || {
+    err "runner-gui-gate was not found next to ${PROG_NAME} or on PATH."
+    return 1
+  }
+  if ! auto_login_ready; then
+    err "Automatic login is not on for ${REAL_USER}. After a restart this Mac would"
+    err "have no console session, and jobs that open WebKit, Chromium or a"
+    err "simulator fail without one. Run 'runner-bootstrap' in a terminal (it asks"
+    err "for ${REAL_USER}'s password), restart this Mac, then run ${PROG_NAME} again."
+    err "Pass --skip-gui if this host will never run GUI jobs."
+    return 1
+  fi
+  if ! gui_session_present; then
+    err "${REAL_USER} has no console session (gui/${REAL_UID}). Automatic login is on,"
+    err "so restart this Mac to create it, then run ${PROG_NAME} again. If it is still"
+    err "missing after the restart, 'runner-bootstrap --check' shows why."
+    err "Pass --skip-gui if this host will never run GUI jobs."
+    return 1
+  fi
+  step "Console session gui/${REAL_UID} present; runners start through ${GUI_GATE_BIN}"
 }
 
 # A VM that booted before Rosetta was installed keeps running without it, and
@@ -945,9 +1009,11 @@ PYDAEMON
 # supervisor options. This also repairs existing plists on setup reruns.
 stage_runner_plist() {
   python3 - "$1" "$2" "$3" "${DOCKER_HELPER}" "${DOCKER_TIMEOUT}" \
-    "${REAL_USER}" "${COLIMA_DOCKER_CONFIG}" "${COLIMA_CONFIG_HOME}" "${REAL_HOME}" "${COLIMA}" <<'PYPLIST'
+    "${REAL_USER}" "${COLIMA_DOCKER_CONFIG}" "${COLIMA_CONFIG_HOME}" "${REAL_HOME}" "${COLIMA}" \
+    "${GUI_GATE}" "${GUI_GATE_BIN}" <<'PYPLIST'
 import pathlib, plistlib, sys
-source, target, directory, helper, timeout, user, docker_config, colima_home, home, colima = sys.argv[1:]
+(source, target, directory, helper, timeout, user, docker_config, colima_home, home, colima,
+ gui, gui_gate) = sys.argv[1:]
 with open(source, "rb") as f:
     config = plistlib.load(f)
 args = config.get("ProgramArguments", [])
@@ -955,18 +1021,27 @@ if (not isinstance(args, list) or not args or not all(isinstance(a, str) for a i
         or config.get("UserName") != user or config.get("WorkingDirectory") != directory
         or config.get("Program", args[0]) != args[0]):
     raise SystemExit("Unrecognized runner LaunchDaemon; refusing to replace its command")
-gated = pathlib.Path(args[0]).name == "runner-docker-builder"
-if gated:
+# Startup gates wrap the entrypoint, outermost first: console session, Docker.
+if pathlib.Path(args[0]).name == "runner-gui-gate":
+    if len(args) < 3 or args[1] != "--":
+        raise SystemExit("Unrecognized console session wrapper")
+    args = args[2:]
+docker_gate = []
+if pathlib.Path(args[0]).name == "runner-docker-builder":
     if len(args) < 6 or args[1:3] != ["wait-colima", "--timeout"] or args[4] != "--":
         raise SystemExit("Unrecognized Docker readiness wrapper")
-    args = args[5:]
+    docker_gate, args = args[:5], args[5:]
 if args[0] != directory + "/bin/runsvc.sh" and not (
         args[0].startswith("/") and pathlib.Path(args[0]).name == "runner-ephemeral"):
     raise SystemExit("Unrecognized runner entrypoint; refusing to replace its command")
 if colima == "1":
-    config["ProgramArguments"] = [helper, "wait-colima", "--timeout", timeout, "--"] + args
-    if "Program" in config:
-        config["Program"] = helper
+    docker_gate = [helper, "wait-colima", "--timeout", timeout, "--"]
+if gui == "1" and not gui_gate.startswith("/"):
+    raise SystemExit("Console session gate path is not absolute; refusing to write the service")
+gui_wrapper = [gui_gate, "--"] if gui == "1" else []
+config["ProgramArguments"] = gui_wrapper + docker_gate + args
+if "Program" in config:
+    config["Program"] = config["ProgramArguments"][0]
 env = config.setdefault("EnvironmentVariables", {})
 env.update({"HOME": home, "USER": user, "LOGNAME": user, "ACTIONS_RUNNER_SVC": "1"})
 env.setdefault("PATH", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
@@ -1325,9 +1400,10 @@ ${ramscratch_env_xml}  </dict>
 </plist>
 EOF
 
-  if [[ "${COLIMA}" -eq 1 ]]; then
-    if ! stage_runner_plist "${tmp_plist}" "${tmp_plist}.gated" "${dir}"         || ! mv "${tmp_plist}.gated" "${tmp_plist}"; then
-      record_status "${name}" "FAILED (Docker readiness gate)"; return 1
+  if [[ "${COLIMA}" -eq 1 || "${GUI_GATE}" -eq 1 ]]; then
+    if ! stage_runner_plist "${tmp_plist}" "${tmp_plist}.gated" "${dir}" \
+        || ! mv "${tmp_plist}.gated" "${tmp_plist}"; then
+      record_status "${name}" "FAILED (startup gate)"; return 1
     fi
   fi
 
@@ -1389,7 +1465,9 @@ EOF
 # jobs need the runner owner's console session, which only a login creates —
 # restarts an idle host whose session is gone when automatic login will bring
 # it back. A plist an operator wrote (e.g. with --org and a GITHUB_PAT) is
-# left exactly as it is; only a missing plist is installed.
+# left exactly as it is. A plist setup wrote itself (runner-health --once,
+# with or without --reboot-for-gui, and nothing else) follows --skip-gui, so
+# hosts set up before the GUI check existed gain it on the next setup run.
 # ----------------------------------------------------------------------------
 install_health_watchdog() {
   if [[ "${HEALTH_WATCHDOG}" -eq 0 ]]; then
@@ -1398,8 +1476,51 @@ install_health_watchdog() {
   fi
   local label="com.github.runner-health" plist="${LAUNCH_DAEMON_DIR}/com.github.runner-health.plist"
   local self_dir health_bin staged log_dir="${RUNNER_HEALTH_LOGS:-/Library/Logs/runner-health}"
+  local gui_flag="--reboot-for-gui" reload=0
+  [[ "${GUI_GATE}" -eq 1 ]] || gui_flag=""
   if [[ -f "${plist}" ]]; then
-    step "Health watchdog plist exists; keeping it (add --reboot-for-gui for GUI jobs)"
+    staged="${WORK_TMPDIR}/${label}.plist"
+    # Exit 0 = staged a change, 3 = already right, 4 = an operator's plist
+    # without --reboot-for-gui, 5 = an operator's plist that has it.
+    local plan=0
+    python3 - "${plist}" "${staged}" "${gui_flag}" <<'PYWATCHDOG' || plan=$?
+import pathlib, plistlib, sys
+source, target, flag = sys.argv[1:]
+with open(source, "rb") as f:
+    config = plistlib.load(f)
+args = config.get("ProgramArguments")
+wanted = ["--once"] + ([flag] if flag else [])
+if (not isinstance(args, list) or not args or not all(isinstance(a, str) for a in args)
+        or pathlib.Path(args[0]).name != "runner-health"
+        or args[1:] not in (["--once"], ["--once", "--reboot-for-gui"])
+        or config.get("Program", args[0]) != args[0]):
+    sys.exit(5 if isinstance(args, list) and "--reboot-for-gui" in args else 4)
+if args[1:] == wanted:
+    sys.exit(3)
+config["ProgramArguments"] = args[:1] + wanted
+with open(target, "wb") as f:
+    plistlib.dump(config, f)
+PYWATCHDOG
+    case "${plan}" in
+      0)
+        plutil -lint "${staged}" >/dev/null \
+          || { warn "Staged health watchdog plist failed lint; keeping the old one."; return 0; }
+        bootout_system "${label}" || { warn "Could not stop the health watchdog; keeping the old plist."; return 0; }
+        { sudo cp "${staged}" "${plist}" && sudo chown root:wheel "${plist}" \
+          && sudo chmod 644 "${plist}"; } \
+          || { warn "Could not update the health watchdog plist."; return 0; }
+        reload=1
+        step "Health watchdog plist updated: runner-health --once ${gui_flag}"
+        ;;
+      3) step "Health watchdog plist is current" ;;
+      *)
+        if [[ "${GUI_GATE}" -eq 1 && "${plan}" -eq 4 ]]; then
+          step "Health watchdog plist was written by an operator; keeping it (add --reboot-for-gui so a lost console session restarts the host)"
+        else
+          step "Health watchdog plist was written by an operator; keeping it"
+        fi
+        ;;
+    esac
   else
     self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     health_bin="${self_dir}/runner-health"
@@ -1407,13 +1528,13 @@ install_health_watchdog() {
       || { warn "runner-health not found; skipping the watchdog."; return 0; }
     staged="${WORK_TMPDIR}/${label}.plist"
     sudo mkdir -p "${log_dir}" 2>/dev/null || true
-    python3 - "${staged}" "${health_bin}" "${log_dir}" "${HEALTH_INTERVAL}" <<'PYHEALTH'
+    python3 - "${staged}" "${health_bin}" "${log_dir}" "${HEALTH_INTERVAL}" "${gui_flag}" <<'PYHEALTH'
 import plistlib, sys
-path, health, logs, interval = sys.argv[1:]
+path, health, logs, interval, flag = sys.argv[1:]
 with open(path, "wb") as f:
     plistlib.dump({
         "Label": "com.github.runner-health",
-        "ProgramArguments": [health, "--once", "--reboot-for-gui"],
+        "ProgramArguments": [health, "--once"] + ([flag] if flag else []),
         "EnvironmentVariables": {
             "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
         },
@@ -1430,7 +1551,7 @@ PYHEALTH
       || { warn "Could not install the health watchdog plist."; return 0; }
   fi
   sudo launchctl enable "system/${label}" 2>/dev/null || true
-  if ! sudo launchctl print "system/${label}" >/dev/null 2>&1; then
+  if [[ "${reload}" -eq 1 ]] || ! sudo launchctl print "system/${label}" >/dev/null 2>&1; then
     sudo launchctl bootstrap system "${plist}" \
       || { warn "Could not start the health watchdog daemon."; return 0; }
   fi
@@ -1468,6 +1589,7 @@ main() {
   detect_arch
   detect_host
   self_upgrade
+  prepare_gui_gate || return 1
   # Once a host opts in, autoscaled/new runners inherit the same boot gate.
   if [[ "${COLIMA}" -eq 0 && -f "${LAUNCH_DAEMON_DIR}/com.github.runner-colima.plist" ]]; then
     COLIMA=1

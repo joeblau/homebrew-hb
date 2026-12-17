@@ -180,6 +180,20 @@ pmset -g custom | grep -E 'autorestart|sleep|disksleep|powernap|womp|tcpkeepaliv
   including reruns that inherit Colima, because the runners refuse to listen
   without it. A Colima VM that started before Rosetta was installed is
   restarted between jobs so it comes back with Rosetta.
+- **Requires the console session, and gates every runner on it.** Jobs that
+  open WebKit, Chromium or a simulator need the runner user's `gui/<uid>`
+  launchd session. Setup stops before changing anything unless automatic
+  login is on for that user (so the session returns after a restart) and the
+  session exists now; the message says whether to run `runner-bootstrap` or
+  just restart. Each runner's service command is then wrapped in
+  `runner-gui-gate -- …`, which waits for the session before starting the
+  listener. A Mac that loses or never gets its session is therefore offline
+  on GitHub and its jobs go to other Macs, instead of failing there. Existing
+  runners gain the gate on the next setup run, between jobs, keeping their
+  registration. Pass `--skip-gui` (or set `RUNNER_SETUP_SKIP_GUI=1`, which
+  `runner-autoscale` passes through) on a host that will never run GUI jobs:
+  no check, no gate, and the watchdog does not restart the host for a missing
+  session.
 - **Starts every runner and waits until it listens for jobs.** Runners left in
   maintenance by an interrupted upgrade, and runners crash-looping on a
   readiness gate, are restarted. Setup fails if any runner does not come
@@ -195,9 +209,12 @@ pmset -g custom | grep -E 'autorestart|sleep|disksleep|powernap|womp|tcpkeepaliv
   runner is in maintenance and nobody else holds the console, the watchdog
   restarts the host and automatic login recreates the session at boot —
   at most once per incident, so a broken automatic login alerts instead of
-  reboot-looping. Otherwise it logs and alerts. A plist an operator already wrote (for
-  example with `--org` and a `GITHUB_PAT`) is kept unchanged; `--skip-health`
-  installs nothing. See [health-checks.md](health-checks.md).
+  reboot-looping. Otherwise it logs and alerts. While the session is missing
+  it also restarts any idle listener into its gate, so the runners stop
+  taking jobs. A plist an operator already wrote (for example with `--org`
+  and a `GITHUB_PAT`) is kept unchanged; one that still holds only setup's
+  own command gains `--reboot-for-gui` if it predates that flag.
+  `--skip-health` installs nothing. See [health-checks.md](health-checks.md).
 
 GitHub's runner updates its own binary when a new release is required, so a
 running fleet needs no scheduled upgrade job.
@@ -359,26 +376,32 @@ them.
 
 The isolated regression tests verify generated plists, permissions commands,
 service domains and startup gates. A loaded daemon alone does not prove a
-runner is ready. A real reboot with no GUI login is the acceptance check.
+runner is ready. A real reboot with nobody touching the Mac is the acceptance
+check: automatic login must create the console session, and the runners must
+come online behind it.
 
 1. Choose an idle Mini. Run `runner-bootstrap`, then `runner-bootstrap
    --check`; every row should be `ok` (or a deliberate `skip`). Bootstrap
    enables Remote Login (SSH) itself when the terminal has Full Disk Access;
    otherwise enable **System Settings → General → Sharing → Remote Login**.
-2. Run `runner-setup`. An ordinary logged-out desktop does not require
-   automatic GUI login.
+2. Run `runner-setup`. It stops if automatic login is off or the runner
+   user has no console session; fix what it names and run it again. (On a
+   host that runs no GUI jobs, pass `--skip-gui`; the runners then need no
+   login at all, and steps 3 to 5 apply with the Mac left at the login
+   window.)
 3. Restart the Mini, or perform a cold boot when that is the scenario being
-   tested. Leave its GUI at the login window. Allow boot and Docker startup
-   to complete, then verify both runners are **Idle** or **Active** in the
-   organization's GitHub runners list before opening an SSH session. This
-   proves they came online without any login triggering startup.
+   tested. Do not log in or touch it. Allow automatic login and Docker
+   startup to complete, then verify both runners are **Idle** or **Active**
+   in the organization's GitHub runners list before opening an SSH session.
+   This proves they came online with nobody at the Mac.
 4. From another Mac, SSH into the Mini as its service owner and run the checks
-   below to inspect the services. The console owner should not be
-   the runner's GUI user. Each service should have `state = running`, and
-   runner health should report readiness.
-5. Log into the GUI, then explicitly **Log Out**. Confirm both runners remain
-   online in GitHub. Repeat with screen locking and display sleep. These are
-   separate cases from a reboot and should not stop the system daemons.
+   below to inspect the services. The console owner should be the runner
+   user. Each service should have `state = running`, and runner health
+   should report readiness.
+5. In the GUI, explicitly **Log Out**. On its next pass (within five
+   minutes) the watchdog takes both idle runners offline and restarts the
+   Mac; automatic login then brings them back **Idle**. Screen locking and
+   display sleep keep the session and must not take the runners offline.
 
 ```sh
 stat -f '%Su' /dev/console
@@ -398,8 +421,12 @@ with `enabled`. For hosts without Colima, omit its service and Docker checks.
 If a runner remains in maintenance, rerun setup or `runner-upgrade start --all
 --yes` and repeat the checks. Startup clears maintenance only after readiness.
 
-If the services become ready only after GUI login and FileVault is off, capture
-the existing boot failure before changing any registrations:
+A runner that is `running` in launchd but offline in GitHub, with
+`runner-gui-gate: no console session` at the end of its
+`_diag/runner-stderr.log`, is waiting for the login: `runner-bootstrap
+--check` shows why automatic login did not happen. For any other service that
+becomes ready only after GUI login with FileVault off, capture the existing
+boot failure before changing any registrations:
 
 ```sh
 brew services list

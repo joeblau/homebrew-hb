@@ -65,7 +65,7 @@ prepare_runner_archive
 RUNNER_ROOT="$TEST_ROOT"; LAUNCH_DAEMON_DIR="$TEST_ROOT"
 WORK_TMPDIR="$TEST_ROOT/stage"
 REAL_USER=fixture; REAL_HOME="$TEST_ROOT/home"; REAL_UID=501
-UPGRADE_BIN=/must-not-restart; SCOPE_SLUG=Acme-Repo
+UPGRADE_BIN=/must-not-restart; SCOPE_SLUG=Acme-Repo; GUI_GATE=0
 RUNNER_URL=https://github.com/Acme/Repo
 as_user() { "$@"; }
 sudo() {

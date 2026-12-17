@@ -557,6 +557,7 @@ WORK_TMPDIR="$TEST_ROOT/worktmp"
 REAL_USER=fixture; REAL_GROUP=fixture; REAL_UID=501; REAL_HOME="$TEST_ROOT/home"
 RUNNER_URL="https://github.com/acme"; SCOPE_SLUG="acme"
 LABELS="macos,self-hosted"; NAME_PREFIX=""; EPHEMERAL=0; TOKEN=dummy
+GUI_GATE=0   # the console session gate has its own suite (test_runner_gui_gate)
 as_user() { "$@"; }
 xattr() { :; }
 plutil() { return 0; }

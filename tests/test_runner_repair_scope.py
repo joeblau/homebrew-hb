@@ -113,6 +113,27 @@ class RunnerRepairScopeTests(unittest.TestCase):
         self.assertEqual(args[args.index("--url") + 1], "https://github.com/lev7finance")
         self.assertEqual(args[args.index("--labels") + 1], "macos,finance")
 
+    def test_repair_preserves_console_session_gate(self):
+        gate = ["/opt/homebrew/bin/runner-gui-gate", "--"]
+        docker = ["/opt/homebrew/bin/runner-docker-builder", "wait-colima", "--timeout", "120", "--"]
+        config = plistlib.loads(self.plist.read_bytes())
+        config["ProgramArguments"] = gate + config["ProgramArguments"]
+        self.plist.write_bytes(plistlib.dumps(config))
+        before = self.plist.read_bytes()
+        result = self.shell(TEST_REPAIR_ORG="lev7finance")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.plist.read_bytes(), before)
+
+        self.supervisor()
+        config = plistlib.loads(self.plist.read_bytes())
+        config["ProgramArguments"] = gate + docker + config["ProgramArguments"]
+        self.plist.write_bytes(plistlib.dumps(config))
+        result = self.shell(TEST_REPAIR_ORG="lev7finance", TEST_LABELS="macos,finance")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = plistlib.loads(self.plist.read_bytes())["ProgramArguments"]
+        self.assertEqual(args[:7], gate + docker)
+        self.assertEqual(args[args.index("--url") + 1], "https://github.com/lev7finance")
+
     def test_ephemeral_authentication_failure_retry_updates_old_supervisor_scope(self):
         self.supervisor()
         before = self.plist.read_bytes()

@@ -24,6 +24,11 @@
 #      restarted — idle first, never during a job or maintenance — when
 #      automatic login is set for that user, since only a login creates the
 #      session and automatic login does so at boot.
+#   5. Console session gate (always, for runners runner-setup started through
+#      runner-gui-gate) — while the runner's user has no session, a runner
+#      waiting behind its gate is reported as WAITING and left alone, and an
+#      idle listener that outlived the session is restarted into the gate so
+#      it stops taking jobs. A running job is never interrupted.
 #
 # Remediation:
 #   - stuck busy / stale diag while running  -> launchctl kickstart -k
@@ -32,6 +37,8 @@
 #                                               be re-run (alert only)
 #   - console session missing (--require-gui) -> shutdown -r (--reboot-for-gui,
 #                                               idle host, automatic login on)
+#   - gated listener up without a session    -> launchctl kickstart -k when
+#                                               idle (it then waits in its gate)
 #
 # Alerting: a structured log line is written to stdout for EVERY runner on
 # EVERY pass, and when ALERT_WEBHOOK_URL is set a Slack-compatible JSON payload
@@ -589,6 +596,52 @@ discover_runners() {
 }
 
 # ----------------------------------------------------------------------------
+# Console session gate. runner-setup starts each runner through
+# runner-gui-gate, which waits for the runner user's gui/<uid> session before
+# starting the listener. These helpers let a pass tell a runner that is
+# deliberately waiting from a broken one, and put a listener that outlived
+# its session back behind the gate.
+# ----------------------------------------------------------------------------
+runner_is_gated() {   # <plist>
+  local program
+  program="$(plutil -extract ProgramArguments.0 raw -o - "$1" 2>/dev/null || true)"
+  [[ "${program##*/}" == runner-gui-gate ]]
+}
+
+# The gate leaves its pid in <dir>/.gui-gate while it waits. A pid that is no
+# longer alive is a leftover from a killed gate, not a waiting runner.
+gate_is_waiting() {   # <dir>
+  local pid
+  pid="$(state_read "$1/.gui-gate")"
+  [[ "${pid}" =~ ^[0-9]+$ ]] && ps -p "${pid}" >/dev/null 2>&1
+}
+
+# 0 = a job is running on this runner (or it cannot be ruled out), 1 = idle.
+# Matches the executable path only: arguments can carry job secrets, and
+# runner-1 must not match runner-10.
+runner_has_job() {   # <name>
+  local processes executable
+  processes="$(ps -axww -o comm= 2>/dev/null)" || return 0
+  while IFS= read -r executable; do
+    executable="${executable#"${executable%%[![:space:]]*}"}"
+    [[ "${executable}" != "${RUNNER_ROOT}/$1/bin/Runner.Worker" ]] || return 0
+    case "${executable}" in
+      Runner.Worker|./*Runner.Worker|bin/Runner.Worker) return 0 ;;
+    esac
+  done <<< "${processes}"
+  return 1
+}
+
+# True when this runner is gated and its user has no console session.
+gated_without_session() {   # <plist>
+  local user uid
+  [[ -f "$1" ]] && runner_is_gated "$1" || return 1
+  user="$(plutil -extract UserName raw -o - "$1" 2>/dev/null || true)"
+  [[ -n "${user}" ]] && uid="$(id -u "${user}" 2>/dev/null)" || return 1
+  ! gui_session_present "${uid}"
+}
+
+# ----------------------------------------------------------------------------
 # Check one runner. Called as `if ! check_one ...`, so `set -e` is INACTIVE
 # for the whole body — every consequential step checks its own status.
 # Returns non-zero when an issue could NOT be remediated.
@@ -645,6 +698,49 @@ check_one() {
       step "${name}: daemon loaded but state='${svc_state}'; ${ACT}bootout+bootstrap."
       result="$(apply_remediation "${label}" "${plist}" rebootstrap)"
       [[ "${result}" != "remediated" ]] || svc_state="running"
+    fi
+  fi
+
+  # --- Console session gate ---------------------------------------------------
+  # A gated runner without a session must not listen. Waiting behind the gate
+  # is the intended state, so the listener checks below do not apply and
+  # nothing is restarted, but the pass still fails: the runner is offline. A
+  # listener still up from before the session was lost is restarted into the
+  # gate once it has no job. The host record reports and alerts on the cause.
+  if [[ "${result}" == "ok" && "${svc_state}" == "running" ]] && gated_without_session "${plist}"; then
+    if gate_is_waiting "${dir}"; then
+      warn "${name}: waiting for the console session; listener held offline."
+      emit_log "${name}" gui_gate_waiting "${svc_state}" -1 "n/a" false none waiting
+      record_status "${name}" "WAITING (no console session; listener held offline)"
+      # With --require-gui the host record alerts once for the whole Mac.
+      if [[ "${DRY_RUN}" -eq 0 && "${REQUIRE_GUI}" -eq 0 ]]; then
+        alert "${name}" \
+          "${PROG_NAME} on ${HOST_LABEL}: ${name} is offline until its user logs in at the console (no gui session)"
+      fi
+      return 1
+    fi
+    if runner_has_job "${name}"; then
+      step "${name}: no console session, but a job is running; the listener is stopped once it finishes."
+      # Stale logs or an offline API response must not restart an active worker.
+      emit_log "${name}" check "${svc_state}" -1 "n/a" true none ok
+      record_status "${name}" "BUSY (no console session; restart deferred)"
+      return 0
+    else
+      step "${name}: no console session; ${ACT}restart the listener behind its gate."
+      result="$(apply_remediation "${label}" "${plist}" kickstart)"
+      emit_log "${name}" gui_session_missing "${svc_state}" -1 "n/a" false kickstart "${result}"
+      case "${result}" in
+        remediated)
+          record_status "${name}" "gui_session_missing -> kickstart (listener held offline)"
+          return 0 ;;
+        detected)
+          record_status "${name}" "DETECTED (gui_session_missing; would kickstart)"
+          return 1 ;;
+      esac
+      alert "${name}" \
+        "${PROG_NAME} on ${HOST_LABEL}: ${name} issue=gui_session_missing action=kickstart result=${result}"
+      record_status "${name}" "FAILED (gui_session_missing; kickstart did not fix it)"
+      return 1
     fi
   fi
 
