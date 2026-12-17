@@ -1080,13 +1080,22 @@ repair_plist_plan() {
   fi
   arguments="$(printf '%s' "${document}" | jq -c .ProgramArguments)"
   program="$(printf '%s' "${arguments}" | jq -r '.[0]')"
+  # Startup gates wrap the entrypoint, outermost first: console session, Docker.
+  if [[ "${program}" == /* && "${program##*/}" == runner-gui-gate ]]; then
+    if ! printf '%s' "${arguments}" | jq -e 'length >= 3 and .[1] == "--"' >/dev/null; then
+      err "Unrecognized console session wrapper in ${plist}"; return 1
+    fi
+    wrapper="$(printf '%s' "${arguments}" | jq -c '.[0:2]')"
+    arguments="$(printf '%s' "${arguments}" | jq -c '.[2:]')"
+    program="$(printf '%s' "${arguments}" | jq -r '.[0]')"
+  fi
   if [[ "${program}" == /* && "${program##*/}" == runner-docker-builder ]]; then
     if ! printf '%s' "${arguments}" | jq -e '
         length >= 6 and .[1] == "wait-colima" and .[2] == "--timeout"
         and (.[3] | test("^[1-9][0-9]*$")) and .[4] == "--"' >/dev/null; then
       err "Unrecognized Docker readiness wrapper in ${plist}"; return 1
     fi
-    wrapper="$(printf '%s' "${arguments}" | jq -c '.[0:5]')"
+    wrapper="$(jq -cn --argjson outer "${wrapper}" --argjson all "${arguments}" '$outer + $all[0:5]')"
     arguments="$(printf '%s' "${arguments}" | jq -c '.[5:]')"
     program="$(printf '%s' "${arguments}" | jq -r '.[0]')"
   fi

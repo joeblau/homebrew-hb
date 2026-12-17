@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+#
+# runner-gui-gate — hold a runner offline until its user has a console session
+#
+# Usage:
+#   runner-gui-gate -- COMMAND [ARG ...]
+#
+# Jobs that open windows (WebKit, Chromium, the iOS simulators) need the
+# runner user's launchd gui/<uid> domain, which only a login at the console
+# creates. A runner that listens without it still accepts those jobs and they
+# fail in seconds. runner-setup puts this gate in front of each runner's
+# service command: it waits for the session, then execs COMMAND, so a host
+# with no session shows as offline on GitHub instead of failing jobs.
+#
+# It never times out. launchd keeps the daemon "running" while it waits;
+# runner-health reads the marker below to report the runner as waiting and
+# restarts an idle listener into this gate when the session disappears.
+#
+# While waiting, ./.gui-gate (in the daemon's WorkingDirectory, the runner
+# directory) holds this process's pid. It is removed before COMMAND starts.
+#
+# Environment:
+#   RUNNER_GUI_GATE_INTERVAL  seconds between checks (default 5)
+#   RUNNER_GUI_GATE_SETTLE    seconds to let the desktop finish starting after
+#                             a session that was missing appears (default 10)
+#   RUNNER_GUI_GATE_MARKER    marker path (default ./.gui-gate)
+
+set -euo pipefail
+
+PROG_NAME="$(basename "$0")"
+INTERVAL="${RUNNER_GUI_GATE_INTERVAL:-5}"
+SETTLE="${RUNNER_GUI_GATE_SETTLE:-10}"
+MARKER="${RUNNER_GUI_GATE_MARKER:-${PWD}/.gui-gate}"
+SLEEP_PID=""
+
+note() { printf '%s %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${PROG_NAME}" "$*" >&2; }
+
+usage() {
+  cat >&2 <<EOF
+${PROG_NAME} — hold a runner offline until its user has a console session
+
+USAGE:
+  ${PROG_NAME} -- COMMAND [ARG ...]
+
+Waits until launchd has a gui/<uid> domain for the current user (someone is
+logged in at the console as that user), then replaces itself with COMMAND.
+Installed by runner-setup in front of each runner's service command; pass
+runner-setup --skip-gui on a host that runs no GUI jobs.
+EOF
+}
+
+session_present() {
+  launchctl print "gui/$(id -u)" >/dev/null 2>&1
+}
+
+# Interruptible sleep: a bare `sleep` would delay TERM until it returned.
+pause() {
+  sleep "$1" &
+  SLEEP_PID=$!
+  wait "${SLEEP_PID}" 2>/dev/null || true
+  SLEEP_PID=""
+}
+
+stopped() {
+  [[ -z "${SLEEP_PID}" ]] || kill "${SLEEP_PID}" 2>/dev/null || true
+  rm -f "${MARKER}" 2>/dev/null || true
+  note "stopped while waiting for the console session"
+  exit 143
+}
+
+main() {
+  case "${1:-}" in
+    -h|--help) usage; exit 0 ;;
+  esac
+  if [[ "${1:-}" != -- || $# -lt 2 ]]; then
+    usage
+    exit 2
+  fi
+  shift
+  local value
+  for value in "${INTERVAL}" "${SETTLE}"; do
+    [[ "${value}" =~ ^[0-9]+$ ]] || { note "interval and settle must be whole seconds"; exit 2; }
+  done
+  [[ "${INTERVAL}" -ge 1 ]] || INTERVAL=1
+
+  if ! session_present; then
+    trap stopped TERM INT
+    printf '%s\n' "$$" > "${MARKER}" 2>/dev/null \
+      || note "could not write ${MARKER}; runner-health will not see this runner as waiting"
+    note "no console session for $(id -un) (gui/$(id -u)); holding the runner offline until someone logs in at the console as that user"
+    while ! session_present; do
+      pause "${INTERVAL}"
+    done
+    note "console session found; starting the runner in ${SETTLE}s"
+    [[ "${SETTLE}" -eq 0 ]] || pause "${SETTLE}"
+    trap - TERM INT
+  fi
+  rm -f "${MARKER}" 2>/dev/null || true
+  exec "$@"
+}
+
+main "$@"

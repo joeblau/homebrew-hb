@@ -51,6 +51,7 @@ package, reruns bootstrap, and checks local runner health.
 - `runner-ephemeral` — one-job runners ([docs](docs/ephemeral-runners.md))
 - `runner-prune` — checkout cleanup that keeps warm caches ([docs](docs/disk-cleanup.md))
 - `runner-health` — liveness and console-session watchdog with alerts, installed by `runner-setup` ([docs](docs/health-checks.md))
+- `runner-gui-gate` — keeps a runner offline until its user has a console session; `runner-setup` puts it in front of every runner ([docs](docs/boot-startup.md))
 - `runner-tailscale-guard` — reboots before the tailscaled kernel panic ([docs](docs/boot-startup.md))
 - `runner-cache` — local S3 cache and Actions cache gateway ([docs](docs/cache-backend.md))
 - `runner-bazel-cache` — Bazel remote cache ([docs](docs/bazel-cache.md))

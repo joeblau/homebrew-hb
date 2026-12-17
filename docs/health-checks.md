@@ -36,7 +36,25 @@ Every pass, for each `runner-N` under `/opt/github-runners` (plus any orphaned
    `/opt/github-runners/.health/host.rebooted_in`, and if the Mac comes back
    still without a session, automatic login is not working and it alerts
    instead of looping. The marker clears as soon as a session is seen.
-4. **GitHub API (optional)** — with `--org ORG` or `--repo OWNER/REPO` and a
+4. **Console session gate** — `runner-setup` starts each runner through
+   `runner-gui-gate`, which waits for the runner user's `gui/<uid>` session
+   before starting the listener, so a Mac without a session is offline on
+   GitHub instead of failing GUI jobs. For those runners, on every pass and
+   without any flag, while the session is missing:
+   - a runner waiting behind its gate is reported as `gui_gate_waiting`
+     (`result="waiting"`, status `WAITING`). Nothing is restarted and its old
+     `_diag` logs are not treated as stale, but the pass fails, because the
+     runner is offline.
+   - a listener that is still up (it started before the session was lost) is
+     restarted with `kickstart -k` once it has no `Runner.Worker`, and then
+     waits in its gate. A running job is never interrupted; it is stopped on a
+     later pass.
+
+   The runner comes back by itself within seconds of the user logging in.
+   With `--require-gui` the `host` record carries the alert; without it each
+   waiting runner alerts once. Runners set up with `runner-setup --skip-gui`
+   have no gate and are not affected.
+5. **GitHub API (optional)** — with `--org ORG` or `--repo OWNER/REPO` and a
    `GITHUB_PAT`, it queries
    `GET /orgs/ORG/actions/runners` (or `.../repos/OWNER/REPO/...`), parses the
    `status`/`busy` fields without `jq`, and flags runners that are `offline`,
@@ -55,6 +73,8 @@ Every pass, for each `runner-N` under `/opt/github-runners` (plus any orphaned
 | Daemon **and** plist both missing           | No local fix — alert: re-run `runner-setup` |
 | Runner directory gone, daemon/plist remains | No local fix — alert: run `runner-cleanup` or re-run `runner-setup` |
 | Console session missing (`--require-gui`)   | `shutdown -r now` with `--reboot-for-gui` when idle and automatic login is on; otherwise alert |
+| Gated listener up, console session missing  | `launchctl kickstart -k system/<label>` when the runner has no job; it then waits in `runner-gui-gate` |
+| Gated runner waiting for the console session | None — reported as `WAITING`; it starts when the user logs in |
 
 After a restart, the watchdog waits up to 30 seconds for launchd to report
 `state = running`. A loaded service that remains stopped is **not** counted as
@@ -89,10 +109,13 @@ they never appear in `ps` output or logs.
 `/Library/LaunchDaemons/com.github.runner-health.plist` (root, mode 644, no
 secrets) running `runner-health --once --reboot-for-gui` every 300 seconds,
 with logs under `/Library/Logs/runner-health/`, and loads it into the system
-domain. An existing plist is left exactly as it is, so edit it to add
-`--org`/`GITHUB_PAT`/`ALERT_WEBHOOK_URL` (then `chmod 600` it, see below) or
-to remove `--reboot-for-gui` on a fleet that runs no GUI jobs; `runner-setup
---skip-health` installs nothing.
+domain. A plist you edited is left exactly as it is, so edit it to add
+`--org`/`GITHUB_PAT`/`ALERT_WEBHOOK_URL` (then `chmod 600` it, see below).
+A plist that still holds only what setup wrote (`runner-health --once`, with
+or without `--reboot-for-gui`) is kept in step with setup: it gains
+`--reboot-for-gui` on a host set up before that flag existed, and loses it
+under `runner-setup --skip-gui`, for a fleet that runs no GUI jobs.
+`runner-setup --skip-health` installs nothing.
 
 `runner-health --once` is designed to be launched periodically by launchd. Run
 it as a **root LaunchDaemon** — checking the system domain requires root, and

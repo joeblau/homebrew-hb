@@ -112,7 +112,7 @@ class HostBootTests(unittest.TestCase):
         health = self.root / 'bin/runner-health'
         health.write_text('#!/bin/bash\nexit 0\n')
         health.chmod(0o755)
-        result = self.shell(f'RUNNER_HEALTH_LOGS="$TEST_ROOT/logs"; '
+        result = self.shell(f'GUI_GATE=1; RUNNER_HEALTH_LOGS="$TEST_ROOT/logs"; '
                             f'command() {{ [[ "$2" == runner-health ]] && echo "{health}"; }}; '
                             'install_health_watchdog')
         self.assertEqual(result.returncode, 0, result.stderr)

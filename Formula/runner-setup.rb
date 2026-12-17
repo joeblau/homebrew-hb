@@ -22,6 +22,7 @@ class RunnerSetup < Formula
       runner-prune
       runner-ramscratch
       runner-health
+      runner-gui-gate
       runner-cache
       runner-logs
       runner-bench
@@ -84,6 +85,11 @@ class RunnerSetup < Formula
       in GitHub. Boot verification guide:
         https://github.com/joeblau/homebrew-hb/blob/main/docs/boot-startup.md
 
+      runner-setup requires automatic login and a console session for the
+      runner user, and holds each runner offline (runner-gui-gate) while that
+      session is missing, so GUI jobs never land on a Mac that cannot run
+      them. Pass --skip-gui on a host that runs no GUI jobs.
+
       Enable Colima at boot and wait for Docker before accepting jobs:
         runner-setup --org ORG_NAME --runners N --colima
       Existing same-scope runners need no new registration token. Enable this
@@ -128,6 +134,7 @@ class RunnerSetup < Formula
       runner-prune
       runner-ramscratch
       runner-health
+      runner-gui-gate
       runner-cache
       runner-logs
       runner-bench
