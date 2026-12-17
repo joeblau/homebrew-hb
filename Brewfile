@@ -11,4 +11,5 @@ brew "gh"                      # GitHub CLI
 brew "gnupg"                   # OpenPGP tools, including gpg
 brew "colima"                  # Linux VM for Docker jobs (runner-setup --colima)
 brew "docker-buildx"           # buildx plugin wired up by setup-colima
+brew "ccache"                  # C/C++/Obj-C compiler cache for native builds
 brew "tailscale"               # boot-time remote access; bootstrap starts its system service
