@@ -32,6 +32,21 @@ For Android devices, also install `brew install --cask android-platform-tools` i
 | `aicleanup` | Disable Apple Intelligence agents, Spotlight indexing and Time Machine bloat on macOS | `aicleanup --help` |
 | `drone` | Per-user Mac worker for Pilot (`openblau/made`) | [drone rollout](https://github.com/openblau/made/blob/main/docs/drone-rollout.md) |
 
+## Drone
+
+On the worker Mac (macOS 26 or later), install the CLI and daemon, then choose
+a workspace and pair with Pilot.
+
+```sh
+brew install joeblau/hb/drone
+drone setup
+```
+
+The formula builds both tools from pinned source with the Xcode Command Line
+Tools until the first signed Drone release. Setup installs the agent tools
+listed in [Drone's Brewfile](https://github.com/openblau/made/blob/main/packaging/drone/Brewfile).
+Use `drone setup --skip-brew-bundle` to skip those additional installs.
+
 ## Runner tooling
 
 `runner-setup` installs these commands; each has a guide in [`docs/`](docs).
