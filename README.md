@@ -30,22 +30,41 @@ For Android devices, also install `brew install --cask android-platform-tools` i
 | `appicon` | App icon generator | [joeblau/appicon](https://github.com/joeblau/appicon) |
 | `simrecord` | iPhone Simulator recorder | [joeblau/simrecord](https://github.com/joeblau/simrecord) |
 | `aicleanup` | Disable Apple Intelligence agents, Spotlight indexing and Time Machine bloat on macOS | `aicleanup --help` |
-| `drone` | Per-user Mac worker for Pilot (`openblau/made`) | [drone rollout](https://github.com/openblau/made/blob/main/docs/drone-rollout.md) |
+| `drone` | Per-user Mac worker for Pilot (`openblau/made`) | [drone rollout](https://github.com/openblau/made/blob/e4c4b5291bc76e3af8e4a271491f3570b0a22be0/docs/drone-rollout.md) |
 
 ## Drone
 
-On the worker Mac (macOS 26 or later), install the CLI and daemon, then choose
-a workspace and pair with Pilot.
+On each worker Mac running macOS 26 or later, install the CLI and daemon
+with the Xcode Command Line Tools available. Homebrew builds both from pinned source.
 
 ```sh
 brew install joeblau/hb/drone
 drone setup
 ```
 
-The formula builds both tools from pinned source with the Xcode Command Line
-Tools until the first signed Drone release. Setup installs the agent tools
-listed in [Drone's Brewfile](https://github.com/openblau/made/blob/main/packaging/drone/Brewfile).
-Use `drone setup --skip-brew-bundle` to skip those additional installs.
+New workers use `~/Developer/Drone` and allow jobs only. To add optional agent
+tools, use `drone setup --install-agent-tools`.
+
+### Upgrade an existing worker
+
+Let active jobs finish first. The LaunchAgent runs its own copy of Drone,
+so refresh it after the Homebrew upgrade. Setup preserves the configured
+workspace and permissions.
+
+```sh
+brew update
+brew upgrade joeblau/hb/drone
+drone setup --no-pair --yes
+drone --version
+```
+
+If Pilot needs approval, run `drone pair --grant jobs` on the worker. In
+**Pilot → Settings → Drones**, choose **Pair** or **Pair Again** if available.
+Compare the codes and approve on both Macs only if they match. A healthy
+connection does not require pairing again.
+
+If Homebrew prompts for trust, review [the formula](Formula/drone.rb) and
+use `brew trust --formula joeblau/hb/drone` to trust just this package.
 
 ## Runner tooling
 

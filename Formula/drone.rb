@@ -1,10 +1,10 @@
 class Drone < Formula
   desc "Per-user Mac worker for Pilot"
   homepage "https://blau.app/made"
-  # Source snapshot 130 commits after v0.0.4, until the first Drone.zip release.
-  url "https://github.com/openblau/made/archive/b32be9cdda9b50551382f0ea6e3599512b917a4a.tar.gz"
-  version "0.0.4.130"
-  sha256 "33ce02a0e2803c0e691b7954b353f042814b894e5d741765defe01ce3552e23e"
+  # Worker-only snapshot from the v0.0.5 base. The Pilot cask ships separately.
+  url "https://github.com/openblau/made/archive/e4c4b5291bc76e3af8e4a271491f3570b0a22be0.tar.gz"
+  version "0.0.5.1"
+  sha256 "bf1af9a3134f9d5c9e0123b1266e4dc5e06c013e55175a73e5f1ef0eb758ae4f"
 
   depends_on macos: :tahoe
   depends_on "tmux"
@@ -34,14 +34,24 @@ class Drone < Formula
 
   def caveats
     <<~EOS
-      Run `drone setup` to choose a workspace, start the worker and pair with Pilot.
-      After upgrading, run `drone setup --no-pair` to refresh the service.
+      For a new worker, run `drone setup`. The defaults are ~/Developer/Drone and jobs only.
+      To install optional agent tools, use `drone setup --install-agent-tools`.
+
+      After an upgrade, let jobs finish before running the service refresh command.
+        drone setup --no-pair --yes
+
+      To pair or restore jobs access, run `drone pair --grant jobs` on the worker.
+      Approve on both Macs only if their codes match.
       Before removing Drone, run `drone uninstall` to stop and remove the service.
     EOS
   end
 
   test do
-    assert_match "drone setup", shell_output("#{bin}/drone --help")
-    assert_equal shell_output("#{bin}/drone --version"), shell_output("#{bin}/droned --version")
+    help = shell_output("#{bin}/drone --help")
+    assert_match "drone setup", help
+    assert_match "--install-agent-tools", help
+    report = shell_output("#{bin}/drone --version")
+    assert_match "drone #{version} ", report
+    assert_equal report, shell_output("#{bin}/droned --version")
   end
 end
