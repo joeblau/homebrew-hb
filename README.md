@@ -30,7 +30,7 @@ For Android devices, also install `brew install --cask android-platform-tools` i
 | `appicon` | App icon generator | [joeblau/appicon](https://github.com/joeblau/appicon) |
 | `simrecord` | iPhone Simulator recorder | [joeblau/simrecord](https://github.com/joeblau/simrecord) |
 | `aicleanup` | Disable Apple Intelligence agents, Spotlight indexing and Time Machine bloat on macOS | `aicleanup --help` |
-| `drone` | Per-user Mac worker for Pilot (`openblau/made`) | [drone rollout](https://github.com/openblau/made/blob/e4c4b5291bc76e3af8e4a271491f3570b0a22be0/docs/drone-rollout.md) |
+| `drone` | Per-user Mac worker for Pilot (`openblau/made`) | [drone rollout](https://github.com/openblau/made/blob/bfd4e3d46fb7e7818d11b7fd92ddf44d892e2876/docs/drone-rollout.md) |
 
 ## Drone
 
@@ -42,14 +42,16 @@ brew install joeblau/hb/drone
 drone setup
 ```
 
-New workers use `~/Developer/Drone` and allow jobs only. To add optional agent
-tools, use `drone setup --install-agent-tools`.
+New workers use `~/Developer/Drone`. A paired Pilot can use terminals, jobs, files,
+and Git; to allow less, use `drone setup --permissions jobs`. To add optional
+agent tools, use `drone setup --install-agent-tools`.
 
 ### Upgrade an existing worker
 
 Let active jobs finish first. The LaunchAgent runs its own copy of Drone,
 so refresh it after the Homebrew upgrade. Setup preserves the configured
-workspace and permissions.
+workspace and permissions, except that a worker still on the jobs-only default
+from before 0.0.6 moves to the new default.
 
 ```sh
 brew update
@@ -58,7 +60,7 @@ drone setup --no-pair --yes
 drone --version
 ```
 
-If Pilot needs approval, run `drone pair --grant jobs` on the worker. In
+If Pilot needs approval, run `drone pair` on the worker. In
 **Pilot → Settings → Drones**, choose **Pair** or **Pair Again** if available.
 Compare the codes and approve on both Macs only if they match. A healthy
 connection does not require pairing again.

@@ -2,9 +2,9 @@ class Drone < Formula
   desc "Per-user Mac worker for Pilot"
   homepage "https://blau.app/made"
   # Worker-only snapshot from the v0.0.5 base. The Pilot cask ships separately.
-  url "https://github.com/openblau/made/archive/e4c4b5291bc76e3af8e4a271491f3570b0a22be0.tar.gz"
-  version "0.0.5.1"
-  sha256 "bf1af9a3134f9d5c9e0123b1266e4dc5e06c013e55175a73e5f1ef0eb758ae4f"
+  url "https://github.com/openblau/made/archive/bfd4e3d46fb7e7818d11b7fd92ddf44d892e2876.tar.gz"
+  version "0.0.6"
+  sha256 "6c8ab030484a44b3215fbd90985431210dea885d1029299aa7be46e62f508942"
 
   depends_on macos: :tahoe
   depends_on "tmux"
@@ -34,14 +34,17 @@ class Drone < Formula
 
   def caveats
     <<~EOS
-      For a new worker, run `drone setup`. The defaults are ~/Developer/Drone and jobs only.
+      Easiest setup: in Pilot, open Settings > Drones, copy the setup or enroll command,
+      and run it on this Mac. It pairs without comparing codes.
+
+      Or run `drone setup` and approve the matching code on both Macs.
+      A paired Pilot can use terminals, jobs, files, and Git in ~/Developer/Drone.
+      To allow less, use `drone setup --permissions jobs`.
       To install optional agent tools, use `drone setup --install-agent-tools`.
 
       After an upgrade, let jobs finish before running the service refresh command.
         drone setup --no-pair --yes
 
-      To pair or restore jobs access, run `drone pair --grant jobs` on the worker.
-      Approve on both Macs only if their codes match.
       Before removing Drone, run `drone uninstall` to stop and remove the service.
     EOS
   end
