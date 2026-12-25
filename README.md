@@ -30,7 +30,7 @@ For Android devices, also install `brew install --cask android-platform-tools` i
 | `appicon` | App icon generator | [joeblau/appicon](https://github.com/joeblau/appicon) |
 | `simrecord` | iPhone Simulator recorder | [joeblau/simrecord](https://github.com/joeblau/simrecord) |
 | `aicleanup` | Disable Apple Intelligence agents, Spotlight indexing and Time Machine bloat on macOS | `aicleanup --help` |
-| `drone` | Per-user Mac worker for Pilot (`openblau/made`) | [drone rollout](https://github.com/openblau/made/blob/d528d3d6734bf6b1e26f71d515fc67659feac3a3/docs/drone-rollout.md) |
+| `drone` | Per-user Mac worker for Pilot (`openblau/made`) | [drone rollout](https://github.com/openblau/made/blob/168605a5a72413b3c6f6574d8e48d7bcf6f178ec/docs/drone-rollout.md) |
 
 ## Drone
 
