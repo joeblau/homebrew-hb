@@ -2,9 +2,9 @@ class Drone < Formula
   desc "Per-user Mac worker for Pilot"
   homepage "https://blau.app/made"
   # Worker-only snapshot from the v0.0.5 base. The Pilot cask ships separately.
-  url "https://github.com/openblau/made/archive/168605a5a72413b3c6f6574d8e48d7bcf6f178ec.tar.gz"
-  version "0.0.8"
-  sha256 "2eb9341119aa9ab7fcee3dd47a363ff634d73ea45676ef5635ef3b4a0a80f9a6"
+  url "https://github.com/openblau/made/archive/6654474b6031b17e8c0f986330e75e0e7e37142f.tar.gz"
+  version "0.0.9"
+  sha256 "57413366edcceffdb769a93eaf7ca0583a136273e5346d747ebeb22ef5f6a503"
 
   depends_on macos: :tahoe
   depends_on "tmux"
